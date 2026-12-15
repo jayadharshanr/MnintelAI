@@ -10,23 +10,26 @@ import express from 'express';
 import cors from 'cors';
 import { initDatabase, getPipelineStatus, getIngestionLogs, getProductionRecords, recordDailyProductionSample } from './db/database.js';
 import { getAllMines, getMineConfig } from './config/mines.js';
-import { getWeatherForMine, getMineWeatherHistory, fetchAndStoreWeather } from './services/weatherService.js';
+import { getWeatherForMine, getMineWeatherHistory } from './services/weatherService.js';
 import { 
   getLatestSatelliteForMine, getSatelliteHistoryForMine, getSpectralIndicesForMine, 
   discoverAndProcessSatellite 
 } from './services/copernicusService.js';
 import { 
-  calculateManganeseProspectivity, calculateShortfallRisk, runAndPersistMLPipeline 
+  calculateManganeseProspectivity, calculateShortfallRisk 
 } from './services/mlService.js';
 import { 
   startIngestionScheduler, triggerWeatherPipeline, triggerSatellitePipeline 
 } from './services/scheduler.js';
 
-// Initialize Database on startup
-initDatabase();
+let initialized = false;
 
-// Start Background Scheduler
-startIngestionScheduler();
+export async function ensureInitialized() {
+  if (!initialized) {
+    initDatabase();
+    initialized = true;
+  }
+}
 
 const app = express();
 
@@ -36,13 +39,38 @@ app.use(cors({
   credentials: true
 }));
 
+app.use((req, res, next) => {
+  if (req.body !== undefined && !req._body) {
+    req._body = true;
+  }
+  next();
+});
 app.use(express.json());
+
+// Lazily initialize SQLite database on first API request (safe for serverless cold starts)
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureInitialized();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 const PORT = process.env.PORT || 3000;
 
 // --------------------------------------------------------------------------
-// 1. HEALTH ENDPOINT
+// 1. HEALTH & ROOT ENDPOINTS
 // --------------------------------------------------------------------------
+app.get('/api', (req, res) => {
+  res.json({
+    status: "ok",
+    service: "MnIntel Automated Space & Mining Intelligence Center API",
+    version: "2.5.0",
+    timestamp: new Date().toISOString()
+  });
+});
+
 app.get('/api/health', (req, res) => {
   res.json({
     status: "ok",
@@ -273,6 +301,17 @@ app.get('/api/keys', (req, res) => {
   });
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`✓ MnIntel Space & Mining Automated API running on port ${PORT}`);
-});
+const isMainModule =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (!process.env.VERCEL && isMainModule) {
+  await ensureInitialized();
+  startIngestionScheduler();
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`✓ MnIntel Space & Mining Automated API running on port ${PORT}`);
+  });
+}
+
+export { app };
+export default app;

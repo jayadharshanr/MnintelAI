@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "dev": "vite",
     "dev:backend": "cd backend && node server.js",
@@ -14,7 +17,11 @@
   "dependencies": {
     "@tanstack/react-query": "^5.102.8",
     "@types/leaflet": "^1.9.22",
+    "axios": "^1.7.7",
     "classnames": "^2.5.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.21.0",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.38.0",
     "react": "^19.2.8",

@@ -1,4 +1,20 @@
-// Dynamic API Base URL resolution supporting localStorage override, .env, or fallback
+function isInactiveEnvApiUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return true;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.includes('trycloudflare.com') ||
+    lower.includes('your-tunnel') ||
+    lower.includes('placeholder') ||
+    lower.includes('example.com') ||
+    lower.includes('changeme')
+  ) {
+    return true;
+  }
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(lower);
+}
+
+// Dynamic API Base URL resolution supporting localStorage override, active .env, or same-origin /api fallback
 export function getApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const saved = localStorage.getItem('mnintel_api_url');
@@ -10,9 +26,11 @@ export function getApiBaseUrl(): string {
       return 'http://localhost:3000/api';
     }
   }
-  const defaultUrl = 'https://rapids-final-cowboy-matrix.trycloudflare.com/api';
-  const rawUrl = (import.meta.env.VITE_API_BASE_URL || defaultUrl).trim().replace(/\/+$/, '');
-  return rawUrl.endsWith('/api') ? rawUrl : `${rawUrl}/api`;
+  const envUrl = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+  if (!isInactiveEnvApiUrl(envUrl)) {
+    return envUrl.endsWith('/api') ? envUrl : `${envUrl}/api`;
+  }
+  return '/api';
 }
 
 export function setApiBaseUrl(newUrl: string | null) {

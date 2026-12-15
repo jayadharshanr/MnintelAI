@@ -1,27 +1,46 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { MINES_REGISTRY } from '../config/mines.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Store database file in backend/data/mnintel.db
-const dataDir = path.join(__dirname, '../data');
-if (!fs.existsSync(dataDir)) {
-  fs.mkdirSync(dataDir, { recursive: true });
+// Store database file in /tmp on Vercel serverless, or backend/data/mnintel.db locally
+const dataDir = process.env.VERCEL
+  ? (process.platform === 'win32' ? os.tmpdir() : '/tmp')
+  : path.join(__dirname, '../data');
+const dbPath = path.join(dataDir, 'mnintel.db');
+
+let db = null;
+let initialized = false;
+
+function getDb() {
+  if (!db) {
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    db = new DatabaseSync(dbPath);
+    // Enable WAL mode for better concurrency and performance
+    db.exec('PRAGMA journal_mode = WAL;');
+  }
+  return db;
 }
 
-const dbPath = path.join(dataDir, 'mnintel.db');
-const db = new DatabaseSync(dbPath);
-
-// Enable WAL mode for better concurrency and performance
-db.exec('PRAGMA journal_mode = WAL;');
+function ensureDb() {
+  if (!initialized) {
+    initDatabase();
+  }
+  return getDb();
+}
 
 // Initialize Tables Schema
 export function initDatabase() {
-  db.exec(`
+  if (initialized) return;
+  const database = getDb();
+  database.exec(`
     CREATE TABLE IF NOT EXISTS mines (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -151,7 +170,7 @@ export function initDatabase() {
   `);
 
   // Seed Mines Table
-  const insertMine = db.prepare(`
+  const insertMine = database.prepare(`
     INSERT OR REPLACE INTO mines (
       id, name, latitude, longitude, bbox_min_lon, bbox_min_lat, bbox_max_lon, bbox_max_lat,
       state, country, elevation_m, commodity, geology, daily_target, monthly_target,
@@ -184,16 +203,17 @@ export function initDatabase() {
   }
 
   // Seed baseline production data if empty
-  const prodCount = db.prepare('SELECT COUNT(*) as count FROM production_records').get();
+  const prodCount = database.prepare('SELECT COUNT(*) as count FROM production_records').get();
   if (prodCount.count === 0) {
-    seedProductionRecords();
+    seedProductionRecords(database);
   }
 
+  initialized = true;
   console.log('✓ SQLite database initialized at:', dbPath);
 }
 
-function seedProductionRecords() {
-  const insert = db.prepare(`
+function seedProductionRecords(database = getDb()) {
+  const insert = database.prepare(`
     INSERT INTO production_records (mine_id, record_date, planned_tonnes, actual_tonnes, forecast_tonnes, grade_pct, status)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
@@ -216,7 +236,7 @@ function seedProductionRecords() {
 // WEATHER QUERIES
 // --------------------------------------------------------------------------
 export function saveWeatherObservation(data) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     INSERT INTO weather_observations (
       mine_id, temperature, feels_like, humidity, rainfall, wind_speed,
       weather_code, cloud_cover, hourly_forecast_json, daily_forecast_json,
@@ -242,7 +262,7 @@ export function saveWeatherObservation(data) {
 }
 
 export function getLatestWeather(mineId) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT * FROM weather_observations 
     WHERE mine_id = ? 
     ORDER BY id DESC LIMIT 1
@@ -259,7 +279,7 @@ export function getLatestWeather(mineId) {
 }
 
 export function getWeatherHistory(mineId, limit = 14) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT * FROM weather_observations 
     WHERE mine_id = ? 
     ORDER BY id DESC LIMIT ?
@@ -276,7 +296,7 @@ export function getWeatherHistory(mineId, limit = 14) {
 // SATELLITE & SPECTRAL QUERIES
 // --------------------------------------------------------------------------
 export function saveSatelliteObservation(obs) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     INSERT INTO satellite_observations (
       mine_id, product_id, product_name, acquisition_date, cloud_cover,
       processing_level, footprint_geojson, source, status
@@ -299,7 +319,7 @@ export function saveSatelliteObservation(obs) {
 }
 
 export function saveSpectralIndices(indices) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     INSERT INTO spectral_indices (
       mine_id, observation_id, product_id, ndvi, ndmi, ndwi, bsi,
       iron_oxide_ratio, cloud_cover, image_date, source
@@ -322,7 +342,7 @@ export function saveSpectralIndices(indices) {
 }
 
 export function getLatestSatellite(mineId) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT s.*, i.ndvi, i.ndmi, i.ndwi, i.bsi, i.iron_oxide_ratio
     FROM satellite_observations s
     LEFT JOIN spectral_indices i ON i.observation_id = s.id
@@ -338,7 +358,7 @@ export function getLatestSatellite(mineId) {
 }
 
 export function getSatelliteHistory(mineId, limit = 10) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT s.*, i.ndvi, i.ndmi, i.ndwi, i.bsi, i.iron_oxide_ratio
     FROM satellite_observations s
     LEFT JOIN spectral_indices i ON i.observation_id = s.id
@@ -352,7 +372,7 @@ export function getSatelliteHistory(mineId, limit = 10) {
 }
 
 export function getLatestSpectralIndices(mineId) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT * FROM spectral_indices 
     WHERE mine_id = ? 
     ORDER BY id DESC LIMIT 1
@@ -364,7 +384,7 @@ export function getLatestSpectralIndices(mineId) {
 // PRODUCTION & ML QUERIES
 // --------------------------------------------------------------------------
 export function getProductionRecords(mineId, limit = 30) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT * FROM production_records 
     WHERE mine_id = ? 
     ORDER BY record_date ASC LIMIT ?
@@ -373,6 +393,7 @@ export function getProductionRecords(mineId, limit = 30) {
 }
 
 export function recordDailyProductionSample(mineId) {
+  const database = ensureDb();
   const mine = getMineConfig(mineId);
   const todayStr = new Date().toISOString().split('T')[0];
   const planned = mine.dailyTarget;
@@ -381,19 +402,19 @@ export function recordDailyProductionSample(mineId) {
   const actual = Math.round(planned * factor);
   const grade = 43.5 + Math.random() * 2.2;
   
-  const existing = db.prepare(`SELECT id FROM production_records WHERE mine_id = ? AND record_date = ?`).get(mine.id, todayStr);
+  const existing = database.prepare(`SELECT id FROM production_records WHERE mine_id = ? AND record_date = ?`).get(mine.id, todayStr);
   if (existing) {
-    db.prepare(`UPDATE production_records SET actual_tonnes = ?, grade_pct = ?, source = 'Live Weighbridge Dispatch' WHERE id = ?`)
+    database.prepare(`UPDATE production_records SET actual_tonnes = ?, grade_pct = ?, source = 'Live Weighbridge Dispatch' WHERE id = ?`)
       .run(actual, grade, existing.id);
   } else {
-    db.prepare(`INSERT INTO production_records (mine_id, record_date, planned_tonnes, actual_tonnes, grade_pct, status, source)
+    database.prepare(`INSERT INTO production_records (mine_id, record_date, planned_tonnes, actual_tonnes, grade_pct, status, source)
       VALUES (?, ?, ?, ?, ?, 'Verified Dispatch', 'Live Weighbridge Dispatch')`)
       .run(mine.id, todayStr, planned, actual, grade);
   }
 }
 
 export function saveMLPrediction(pred) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     INSERT INTO ml_predictions (
       mine_id, prospectivity_score, confidence, shortfall_risk_pct,
       feature_attribution_json, recommendations_json, model_version, source, timestamp
@@ -414,7 +435,7 @@ export function saveMLPrediction(pred) {
 }
 
 export function getLatestMLPrediction(mineId) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT * FROM ml_predictions 
     WHERE mine_id = ? 
     ORDER BY id DESC LIMIT 1
@@ -432,7 +453,7 @@ export function getLatestMLPrediction(mineId) {
 // AUDIT & INGESTION LOGGING
 // --------------------------------------------------------------------------
 export function logIngestion(log) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     INSERT INTO data_ingestion_logs (
       pipeline_source, action, request_time, response_time_ms,
       status, record_count, error_message, last_successful_update
@@ -452,7 +473,7 @@ export function logIngestion(log) {
 }
 
 export function getIngestionLogs(limit = 20) {
-  const stmt = db.prepare(`
+  const stmt = ensureDb().prepare(`
     SELECT * FROM data_ingestion_logs 
     ORDER BY id DESC LIMIT ?
   `);
@@ -460,23 +481,24 @@ export function getIngestionLogs(limit = 20) {
 }
 
 export function getPipelineStatus() {
-  const weatherLast = db.prepare(`
+  const database = ensureDb();
+  const weatherLast = database.prepare(`
     SELECT data_timestamp, created_at, source FROM weather_observations ORDER BY id DESC LIMIT 1
   `).get();
 
-  const satelliteLast = db.prepare(`
+  const satelliteLast = database.prepare(`
     SELECT acquisition_date, created_at, product_name, source, cloud_cover FROM satellite_observations ORDER BY id DESC LIMIT 1
   `).get();
 
-  const mlLast = db.prepare(`
+  const mlLast = database.prepare(`
     SELECT timestamp, model_version, source FROM ml_predictions ORDER BY id DESC LIMIT 1
   `).get();
 
-  const weatherLog = db.prepare(`
+  const weatherLog = database.prepare(`
     SELECT * FROM data_ingestion_logs WHERE pipeline_source = 'Open-Meteo Weather' AND status = 'SUCCESS' ORDER BY id DESC LIMIT 1
   `).get();
 
-  const satLog = db.prepare(`
+  const satLog = database.prepare(`
     SELECT * FROM data_ingestion_logs WHERE pipeline_source = 'Copernicus Sentinel-2' AND status = 'SUCCESS' ORDER BY id DESC LIMIT 1
   `).get();
 

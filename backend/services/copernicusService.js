@@ -32,7 +32,7 @@ async function getCopernicusToken() {
   const tokenUrl = 'https://identity.dataspace.copernicus.eu/auth/realms/CDSE/protocol/openid-connect/token';
   const response = await axios.post(tokenUrl, params.toString(), {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    timeout: 12000
+    timeout: 5000
   });
 
   if (response.data.access_token) {
@@ -54,7 +54,7 @@ export async function searchSentinel2Products(mine, maxResults = 8) {
   // Query Sentinel-2 Level-2A surface reflectance products intersecting mine coordinates
   const odataUrl = `https://catalogue.dataspace.copernicus.eu/odata/v1/Products?$filter=Collection/Name eq 'SENTINEL-2' and contains(Name,'MSIL2A') and OData.CSC.Intersects(area=geography'SRID=4326;POINT(${lon} ${lat})')&$top=${maxResults}&$orderby=ContentDate/Start desc&$expand=Attributes`;
 
-  const response = await axios.get(odataUrl, { timeout: 30000 });
+  const response = await axios.get(odataUrl, { timeout: 8000 });
   const products = response.data.value || [];
 
   return products.map(p => {
@@ -271,16 +271,16 @@ export async function discoverAndProcessSatellite(mineIdentifier) {
  */
 export async function ingestAllMinesSatellite() {
   const mines = getAllMines();
-  const results = [];
-  for (const mine of mines) {
-    try {
-      const res = await discoverAndProcessSatellite(mine.id);
-      results.push({ mine: mine.id, status: 'SUCCESS', product: res.observation?.productName });
-    } catch (e) {
-      results.push({ mine: mine.id, status: 'FAILED', error: e.message });
-    }
-  }
-  return results;
+  return Promise.all(
+    mines.map(async (mine) => {
+      try {
+        const res = await discoverAndProcessSatellite(mine.id);
+        return { mine: mine.id, status: 'SUCCESS', product: res.observation?.productName || res.observation?.product_name };
+      } catch (e) {
+        return { mine: mine.id, status: 'FAILED', error: e.message };
+      }
+    })
+  );
 }
 
 export function getLatestSatelliteForMine(mineIdentifier) {
