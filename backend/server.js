@@ -40,10 +40,15 @@ app.use(cors({
 }));
 
 app.use((req, res, next) => {
-  if (req.body !== undefined && !req._body) {
-    req._body = true;
+  try {
+    if (req.body !== undefined && !req._body) {
+      req._body = true;
+    }
+    next();
+  } catch (err) {
+    err.status = 400;
+    next(err);
   }
-  next();
 });
 app.use(express.json());
 
@@ -318,9 +323,15 @@ app.use('/api', (req, res) => {
   });
 });
 
-// JSON error handler (including malformed JSON bodies)
+// JSON error handler (including malformed JSON bodies from express.json() or Vercel req.body)
 app.use((err, req, res, next) => {
-  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+  if (
+    (err instanceof SyntaxError && (err.status === 400 || err.statusCode === 400)) ||
+    err.type === 'entity.parse.failed' ||
+    err.status === 400 ||
+    err.statusCode === 400 ||
+    /invalid json/i.test(err.message || '')
+  ) {
     return res.status(400).json({
       error: "Malformed JSON request body",
       message: err.message
@@ -329,7 +340,7 @@ app.use((err, req, res, next) => {
   if (res.headersSent) {
     return next(err);
   }
-  return res.status(err.status || 500).json({
+  return res.status(err.status || err.statusCode || 500).json({
     error: "Internal server error",
     message: err.message
   });
