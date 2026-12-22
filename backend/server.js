@@ -265,9 +265,18 @@ app.get('/api/data-status', (req, res) => {
 // --------------------------------------------------------------------------
 // 8. MANUAL INGESTION TRIGGER (FOR HACKATHON DEMO / AUDITING)
 // --------------------------------------------------------------------------
+const ALLOWED_PIPELINE_TYPES = new Set(['all', 'weather', 'satellite', 'production']);
+
 app.post('/api/pipeline/trigger', async (req, res) => {
   try {
-    const type = req.body.type || 'all';
+    const rawType = req.body?.type;
+    if (rawType !== undefined && (typeof rawType !== 'string' || !ALLOWED_PIPELINE_TYPES.has(rawType))) {
+      return res.status(400).json({
+        error: "Invalid pipeline trigger type",
+        allowedTypes: Array.from(ALLOWED_PIPELINE_TYPES)
+      });
+    }
+    const type = rawType ?? 'all';
     if (type === 'weather' || type === 'all') {
       await triggerWeatherPipeline();
     }
@@ -298,6 +307,31 @@ app.get('/api/keys', (req, res) => {
     COPERNICUS_CLIENT_ID: process.env.COPERNICUS_CLIENT_ID ? `${process.env.COPERNICUS_CLIENT_ID.substring(0, 8)}...` : null,
     COPERNICUS_CONFIGURED: !!process.env.COPERNICUS_CLIENT_ID,
     DATABASE: "SQLite (node:sqlite active)"
+  });
+});
+
+// JSON 404 fallback for unknown /api/* routes
+app.use('/api', (req, res) => {
+  res.status(404).json({
+    error: "API endpoint not found",
+    path: req.originalUrl
+  });
+});
+
+// JSON error handler (including malformed JSON bodies)
+app.use((err, req, res, next) => {
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({
+      error: "Malformed JSON request body",
+      message: err.message
+    });
+  }
+  if (res.headersSent) {
+    return next(err);
+  }
+  return res.status(err.status || 500).json({
+    error: "Internal server error",
+    message: err.message
   });
 });
 
